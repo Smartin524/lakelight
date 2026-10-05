@@ -165,7 +165,7 @@ private enum LocationError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .denied: return "没有定位权限，请在“系统设置 › 隐私与安全性 › 定位服务”中允许 Tahoe 壁纸"
+        case .denied: return "没有定位权限，请在“系统设置 › 隐私与安全性 › 定位服务”中允许 Lakelight"
         case .unavailable: return "暂时无法获取当前位置"
         }
     }
@@ -435,7 +435,7 @@ private struct ControlView: View {
     private var header: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("Tahoe 壁纸").font(.title2.weight(.semibold))
+                Text("Lakelight").font(.title2.weight(.semibold))
                 Text(model.enabled ? "按日出日落自动切换太浩湖动态壁纸" : "自动切换已暂停")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
@@ -745,7 +745,7 @@ struct WallpaperControlApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Tahoe 壁纸") {
+        WindowGroup("Lakelight") {
             ControlView()
                 .onAppear { applyAppearance(appearanceMode) }
                 .onChange(of: appearanceMode, perform: applyAppearance)

@@ -1,10 +1,10 @@
 #!/bin/zsh
-# Build "Tahoe 壁纸.app", install it to ~/Applications and sync the runtime rotator script.
+# Build "Lakelight.app", install it to ~/Applications and sync the runtime rotator script.
 set -euo pipefail
 
 project_dir="${0:A:h}"
 build_dir="$project_dir/build"
-app="$build_dir/Tahoe 壁纸.app"
+app="$build_dir/Lakelight.app"
 install_dir="$HOME/Applications"
 runtime_dir="$HOME/Library/Application Support/wallpaper-rotator"
 developer_dir="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
@@ -40,11 +40,11 @@ from pathlib import Path
 metadata = {
     "CFBundleExecutable": "WallpaperControl",
     "CFBundleIdentifier": "local.smartin.wallpaper-control",
-    "CFBundleName": "Tahoe 壁纸",
-    "CFBundleDisplayName": "Tahoe 壁纸",
+    "CFBundleName": "Lakelight",
+    "CFBundleDisplayName": "Lakelight",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": "2.0",
-    "CFBundleVersion": "4",
+    "CFBundleVersion": "5",
     "LSMinimumSystemVersion": "13.0",
     "LSApplicationCategoryType": "public.app-category.utilities",
     "NSHighResolutionCapable": True,
@@ -59,12 +59,12 @@ codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 
 mkdir -p "$install_dir" "$runtime_dir"
-rm -rf "$install_dir/Tahoe 壁纸.app"
-ditto "$app" "$install_dir/Tahoe 壁纸.app"
+rm -rf "$install_dir/Lakelight.app"
+ditto "$app" "$install_dir/Lakelight.app"
 install -m 755 "$project_dir/tahoe-time-wallpaper.zsh" "$runtime_dir/tahoe-time-wallpaper.zsh"
 # Refresh Finder/Dock icon caches for the reinstalled bundle.
-touch "$install_dir/Tahoe 壁纸.app"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Tahoe 壁纸.app" >/dev/null 2>&1 || true
+touch "$install_dir/Lakelight.app"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Lakelight.app" >/dev/null 2>&1 || true
 
-print -r -- "Installed: $install_dir/Tahoe 壁纸.app"
+print -r -- "Installed: $install_dir/Lakelight.app"
 print -r -- "Runtime script synced: $runtime_dir/tahoe-time-wallpaper.zsh"

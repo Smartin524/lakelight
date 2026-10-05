@@ -1,34 +1,29 @@
 {
-  "fill-specializations": [
-    { "value": { "automatic-gradient": "extended-srgb:0.42000,0.66000,0.94000,1.00000" } },
-    { "appearance": "dark", "value": { "automatic-gradient": "extended-srgb:0.09000,0.13000,0.28000,1.00000" } }
-  ],
+  "fill": {
+    "automatic-gradient": "extended-srgb:0.94,0.96,0.98,1.0"
+  },
   "groups": [
     {
-      "name": "Sky",
       "layers": [
-        { "name": "Sun", "image-name-specializations": [ { "value": "Sun-light.svg" }, { "appearance": "dark", "value": "Sun-dark.svg" } ] },
-        { "name": "Stars", "glass": false, "image-name-specializations": [ { "value": "Stars-light.svg" }, { "appearance": "dark", "value": "Stars-dark.svg" } ] }
+        {
+          "name": "Lake and sky",
+          "image-name-specializations": [
+            { "value": "Glyph-light.svg" },
+            { "appearance": "dark", "value": "Glyph-dark.svg" }
+          ]
+        },
+        {
+          "name": "Day periods",
+          "glass": false,
+          "image-name-specializations": [
+            { "value": "Periods-light.svg" },
+            { "appearance": "dark", "value": "Periods-dark.svg" }
+          ]
+        }
       ],
-      "shadow": { "kind": "neutral", "opacity": 0.35 },
-      "translucency": { "enabled": true, "value": 0.2 }
-    },
-    {
-      "name": "Mountains",
-      "layers": [
-        { "name": "Mountains", "image-name-specializations": [ { "value": "Mountains-light.svg" }, { "appearance": "dark", "value": "Mountains-dark.svg" } ] }
-      ],
-      "shadow": { "kind": "neutral", "opacity": 0.4 },
+      "shadow": { "kind": "neutral", "opacity": 0.2 },
       "translucency": { "enabled": false, "value": 0 }
-    },
-    {
-      "name": "Lake",
-      "layers": [
-        { "name": "Lake", "image-name-specializations": [ { "value": "Lake-light.svg" }, { "appearance": "dark", "value": "Lake-dark.svg" } ] }
-      ],
-      "shadow": { "kind": "neutral", "opacity": 0.3 },
-      "translucency": { "enabled": true, "value": 0.15 }
     }
   ],
-  "supported-platforms": { "squares": [ "macOS" ] }
+  "supported-platforms": { "squares": "shared" }
 }
