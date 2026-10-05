@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0.42 2.17 63.16 63.16" fill="none">
+  <!-- 白天：太阳。透明底、中间调配色，由系统绘制浅色/深色容器（同 WhyTree） -->
+  <circle cx="45" cy="17" r="7" fill="#e8903a"/>
+  <g stroke-width="3" stroke-linejoin="round">
+    <path d="M30 45.5L41 30L52 45.5Z" fill="#7fa3cf" stroke="#7fa3cf"/>
+    <path d="M8 45.5L24 22L40 45.5Z" fill="#3574c4" stroke="#3574c4"/>
+  </g>
+  <path d="M24 22L19.9 28L22.5 27.3L24 28.8L25.7 27.1L28.1 28Z" fill="#eef3f9"/>
+  <path d="M41 30L38.2 34L40 33.4L41 34.5L42.2 33.3L43.8 34Z" fill="#eef3f9"/>
+  <path d="M55.5 31L52 38.2H53.8L50.8 45.5H60.2L57.2 38.2H59Z" fill="#1f8a6e" stroke="#1f8a6e" stroke-width="1" stroke-linejoin="round"/>
+  <g stroke="#8a8576" stroke-linecap="round">
+    <path d="M8 53C14 49.5 18 49.5 24 53S34 56.5 40 53S50 49.5 56 53" stroke-width="4"/>
+  </g>
+</svg>

@@ -7,6 +7,7 @@ STATE_FILE="$STATE_DIR/tahoe-time-wallpaper-state"
 SCHEDULE_FILE="$STATE_DIR/tahoe-schedule.env"
 LOCATION_FILE="$STATE_DIR/location.env"
 LOG_FILE="$HOME/Library/Logs/tahoe-time-wallpaper.log"
+APP="$HOME/Applications/Lakelight.app"
 LOG_PREFIX="[tahoe-time-wallpaper]"
 BACKUPS_TO_KEEP=10
 LOG_MAX_BYTES=262144
@@ -417,6 +418,18 @@ PY
   killall WallpaperAgent 2>/dev/null || true
 }
 
+# Shows the moon icon at night and the sun icon otherwise.
+update_app_icon() {
+  local resources="$APP/Contents/Resources"
+  local variant="day"
+  [[ "$1" == night ]] && variant="night"
+  [[ -f "$resources/AppIcon-$variant.icns" ]] || return 0
+  cmp -s "$resources/AppIcon-$variant.icns" "$resources/AppIcon.icns" && return 0
+  cp "$resources/AppIcon-$variant.icns" "$resources/AppIcon.icns"
+  touch "$APP"
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" >/dev/null 2>&1 || true
+}
+
 trim_log
 refresh_schedule_if_needed
 
@@ -439,6 +452,8 @@ else
   period="morning"
   asset_id="$TAHOE_MORNING"
 fi
+
+update_app_icon "$period"
 
 # Reconcile the actual wallpaper on every check; cached state can become stale.
 current_asset="$(current_aerial_asset)"

@@ -15,8 +15,12 @@ xcrun swiftc -parse-as-library -O -warnings-as-errors \
   "$project_dir/app/WallpaperControl.swift" \
   -o "$app/Contents/MacOS/WallpaperControl"
 
-# Transparent glyph only; macOS draws the light/dark/tinted container around it.
-swift "$project_dir/app/make-icon.swift" "$project_dir/app/icon.svg" "$app/Contents/Resources/AppIcon.icns"
+# Transparent glyphs only; macOS draws the light/dark/tinted container around them.
+# The rotator copies the day or night variant over AppIcon.icns when the period changes.
+for variant in day night; do
+  swift "$project_dir/app/make-icon.swift" "$project_dir/app/icon-$variant.svg" "$app/Contents/Resources/AppIcon-$variant.icns"
+done
+cp "$app/Contents/Resources/AppIcon-day.icns" "$app/Contents/Resources/AppIcon.icns"
 
 /usr/bin/python3 - "$app/Contents/Info.plist" <<'PY'
 import plistlib
@@ -31,7 +35,7 @@ metadata = {
     "CFBundleIconFile": "AppIcon",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": "2.0",
-    "CFBundleVersion": "6",
+    "CFBundleVersion": "7",
     "LSMinimumSystemVersion": "13.0",
     "LSApplicationCategoryType": "public.app-category.utilities",
     "NSHighResolutionCapable": True,
@@ -41,8 +45,9 @@ metadata = {
 Path(sys.argv[1]).write_bytes(plistlib.dumps(metadata))
 PY
 
-codesign --force --sign - "$app"
-codesign --verify --deep --strict "$app"
+# Sign the executable only: a sealed bundle would break each time the icon is swapped.
+codesign --force --sign - "$app/Contents/MacOS/WallpaperControl"
+codesign --verify --strict "$app/Contents/MacOS/WallpaperControl"
 
 mkdir -p "$install_dir" "$runtime_dir"
 rm -rf "$install_dir/Lakelight.app"
@@ -51,6 +56,9 @@ install -m 755 "$project_dir/tahoe-time-wallpaper.zsh" "$runtime_dir/tahoe-time-
 # Refresh Finder/Dock icon caches for the reinstalled bundle.
 touch "$install_dir/Lakelight.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Lakelight.app" >/dev/null 2>&1 || true
+
+# Let the rotator pick the icon for the current period right away.
+launchctl kickstart "gui/$(id -u)/com.local.tahoe-time-wallpaper" 2>/dev/null || true
 
 print -r -- "Installed: $install_dir/Lakelight.app"
 print -r -- "Runtime script synced: $runtime_dir/tahoe-time-wallpaper.zsh"
