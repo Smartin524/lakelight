@@ -3,7 +3,8 @@
 set -euo pipefail
 
 project_dir="${0:A:h}"
-build_dir="$project_dir/build"
+build_dir="$(mktemp -d)"
+trap 'rm -rf "$build_dir"' EXIT
 app="$build_dir/Lakelight.app"
 install_dir="$HOME/Applications"
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"
@@ -17,8 +18,8 @@ xcrun swiftc -parse-as-library -O -warnings-as-errors \
   -o "$app/Contents/MacOS/WallpaperControl"
 
 # Day.svg in light appearance, Night.svg in dark; requires Xcode's actool.
-icon_tmp="$(mktemp -d)"
-trap 'rm -rf "$icon_tmp"' EXIT
+icon_tmp="$build_dir/icon"
+mkdir -p "$icon_tmp"
 "$actool" "$project_dir/app/AppIcon.icon" --compile "$icon_tmp" --app-icon AppIcon \
   --output-partial-info-plist "$icon_tmp/icon-info.plist" \
   --minimum-deployment-target 13.0 --platform macosx --target-device mac \
