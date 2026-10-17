@@ -23,8 +23,6 @@ TAHOE_DAY="4C108785-A7BA-422E-9C79-B0129F1D5550"
 TAHOE_EVENING="52ACB9B8-75FC-4516-BC60-4550CFF3B661"
 TAHOE_NIGHT="CF6347E2-4F81-4410-8892-4830991B6C5A"
 
-mkdir -p "$STATE_DIR"
-
 log() {
   echo "$LOG_PREFIX $(date '+%Y-%m-%d %H:%M') $*"
 }
@@ -47,9 +45,41 @@ is_coordinate() {
 
 to_minutes() {
   local time="$1"
+  [[ "$time" =~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' ]] || return 1
   local hour="${time%%:*}"
   local minute="${time##*:}"
   echo $(( 10#$hour * 60 + 10#$minute ))
+}
+
+# Offsets from morning must stay in period order, even when night crosses midnight.
+valid_schedule() {
+  local morning day evening night
+  morning="$(to_minutes "$1")" && day="$(to_minutes "$2")" && \
+    evening="$(to_minutes "$3")" && night="$(to_minutes "$4")" || return 1
+  day=$(( (day - morning + 1440) % 1440 ))
+  evening=$(( (evening - morning + 1440) % 1440 ))
+  night=$(( (night - morning + 1440) % 1440 ))
+  (( 0 < day && day < evening && evening < night ))
+}
+
+period_at() {
+  local now="$1" morning day evening night
+  morning="$(to_minutes "$2")" && day="$(to_minutes "$3")" && \
+    evening="$(to_minutes "$4")" && night="$(to_minutes "$5")" || return 1
+  now=$(( (now - morning + 1440) % 1440 ))
+  day=$(( (day - morning + 1440) % 1440 ))
+  evening=$(( (evening - morning + 1440) % 1440 ))
+  night=$(( (night - morning + 1440) % 1440 ))
+  (( 0 < day && day < evening && evening < night )) || return 1
+  if (( now >= night )); then
+    echo night
+  elif (( now >= evening )); then
+    echo evening
+  elif (( now >= day )); then
+    echo day
+  else
+    echo morning
+  fi
 }
 
 minutes_to_time() {
@@ -127,6 +157,9 @@ load_saved_location() {
 }
 
 write_fallback_schedule() {
+  if ! valid_schedule "$FALLBACK_MORNING" "$FALLBACK_DAY" "$FALLBACK_EVENING" "$FALLBACK_NIGHT"; then
+    FALLBACK_MORNING=06:00 FALLBACK_DAY=10:00 FALLBACK_EVENING=17:00 FALLBACK_NIGHT=20:00
+  fi
   {
     echo "SCHEDULE_DATE=$(date +%Y-%m-%d)"
     echo "SCHEDULE_SOURCE=fallback"
@@ -156,7 +189,8 @@ refresh_schedule_if_needed() {
 
   read_schedule
   # A fallback schedule is retried on every check until sun times are available.
-  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" ]]; then
+  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" ]] && \
+      valid_schedule "$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START"; then
     return 0
   fi
 
@@ -204,8 +238,25 @@ refresh_schedule_if_needed() {
     return 0
   fi
 
-  sunrise_minutes="$(to_minutes "$(iso_to_local_time "$sunrise")")"
-  sunset_minutes="$(to_minutes "$(iso_to_local_time "$sunset")")"
+  if ! sunrise_minutes="$(to_minutes "$(iso_to_local_time "$sunrise" 2>/dev/null)")" || \
+      ! sunset_minutes="$(to_minutes "$(iso_to_local_time "$sunset" 2>/dev/null)")"; then
+    log "invalid sun times, using fallback schedule"
+    write_fallback_schedule
+    read_schedule
+    return 0
+  fi
+
+  local morning day evening night
+  morning="$(minutes_to_time "$sunrise_minutes")"
+  day="$(minutes_to_time "$(( sunrise_minutes + 150 ))")"
+  evening="$(minutes_to_time "$(( sunset_minutes - 75 ))")"
+  night="$(minutes_to_time "$(( sunset_minutes + 45 ))")"
+  if ! valid_schedule "$morning" "$day" "$evening" "$night"; then
+    log "overlapping sun periods, using fallback schedule"
+    write_fallback_schedule
+    read_schedule
+    return 0
+  fi
 
   {
     echo "SCHEDULE_DATE=$today"
@@ -213,10 +264,10 @@ refresh_schedule_if_needed() {
     echo "LOCATION_SOURCE=$location_source"
     echo "LATITUDE=$lat"
     echo "LONGITUDE=$lon"
-    echo "MORNING_START=$(minutes_to_time "$sunrise_minutes")"
-    echo "DAY_START=$(minutes_to_time "$(( sunrise_minutes + 150 ))")"
-    echo "EVENING_START=$(minutes_to_time "$(( sunset_minutes - 75 ))")"
-    echo "NIGHT_START=$(minutes_to_time "$(( sunset_minutes + 45 ))")"
+    echo "MORNING_START=$morning"
+    echo "DAY_START=$day"
+    echo "EVENING_START=$evening"
+    echo "NIGHT_START=$night"
   } > "$SCHEDULE_FILE"
   read_schedule
   log "schedule refreshed from $location_source ($lat,$lon)"
@@ -254,7 +305,7 @@ def aerial_asset(node):
         return None
 
     choices = content.get("Choices")
-    if not choices or not isinstance(choices[0], dict):
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return None
 
     choice = choices[0]
@@ -275,24 +326,17 @@ def aerial_asset(node):
 
 primary_assets = []
 idle_assets = []
-saw_primary = False
-
 for name, node in walk(root):
     if name in {"Desktop", "Linked"}:
-        saw_primary = True
-        asset = aerial_asset(node)
-        if asset:
-            primary_assets.append(asset)
+        primary_assets.append(aerial_asset(node))
     elif name == "Idle":
-        asset = aerial_asset(node)
-        if asset:
-            idle_assets.append(asset)
+        idle_assets.append(aerial_asset(node))
 
+# Match the writer's actual dictionary nodes, ignoring unconfigured $null slots.
 # A single matching display does not mean all spaces and displays match.
-if primary_assets and len(set(primary_assets)) == 1:
-    print(primary_assets[0])
-elif not saw_primary and idle_assets and len(set(idle_assets)) == 1:
-    print(idle_assets[0])
+assets = primary_assets if primary_assets else idle_assets
+if assets and all(assets) and len(set(assets)) == 1:
+    print(assets[0])
 PY
 }
 
@@ -366,7 +410,7 @@ def first_aerial_options():
             continue
 
         choices = content.get("Choices")
-        if not choices or not isinstance(choices[0], dict):
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             continue
 
         if choices[0].get("Provider") != "com.apple.wallpaper.choice.aerials":
@@ -388,7 +432,7 @@ for name, node in walk(root):
 
     content = node.setdefault("Content", {})
     if not isinstance(content, dict):
-        continue
+        raise SystemExit("invalid wallpaper Content; store was not modified")
 
     choices = content.get("Choices")
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
@@ -417,39 +461,36 @@ PY
   killall WallpaperAgent 2>/dev/null || true
 }
 
-trim_log
-refresh_schedule_if_needed
+main() {
+  mkdir -p "$STATE_DIR"
+  trim_log
+  refresh_schedule_if_needed
 
-now_minutes="$(to_minutes "$(date +%H:%M)")"
-morning_minutes="$(to_minutes "$MORNING_START")"
-day_minutes="$(to_minutes "$DAY_START")"
-evening_minutes="$(to_minutes "$EVENING_START")"
-night_minutes="$(to_minutes "$NIGHT_START")"
+  now_minutes="$(to_minutes "$(date +%H:%M)")"
+  period="$(period_at "$now_minutes" "$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START")"
+  case "$period" in
+    morning) asset_id="$TAHOE_MORNING" ;;
+    day) asset_id="$TAHOE_DAY" ;;
+    evening) asset_id="$TAHOE_EVENING" ;;
+    night) asset_id="$TAHOE_NIGHT" ;;
+  esac
 
-if (( now_minutes >= night_minutes || now_minutes < morning_minutes )); then
-  period="night"
-  asset_id="$TAHOE_NIGHT"
-elif (( now_minutes >= evening_minutes )); then
-  period="evening"
-  asset_id="$TAHOE_EVENING"
-elif (( now_minutes >= day_minutes )); then
-  period="day"
-  asset_id="$TAHOE_DAY"
-else
-  period="morning"
-  asset_id="$TAHOE_MORNING"
-fi
+  # Reconcile the actual wallpaper on every check; cached state can become stale.
+  current_asset="$(current_aerial_asset)"
+  if [[ "$current_asset" == "$asset_id" ]]; then
+    write_state "$period" "$asset_id"
+    exit 0
+  fi
 
-# Reconcile the actual wallpaper on every check; cached state can become stale.
-current_asset="$(current_aerial_asset)"
-if [[ "$current_asset" == "$asset_id" ]]; then
+  set_aerial_asset "$asset_id"
+
   write_state "$period" "$asset_id"
-  exit 0
+
+  log "set period: $period ($asset_id)"
+  log "schedule: morning=$MORNING_START day=$DAY_START evening=$EVENING_START night=$NIGHT_START source=$SCHEDULE_SOURCE"
+}
+
+# Tests source the real functions without touching the wallpaper store or launchd.
+if [[ "${1:-}" != "--functions-only" ]]; then
+  main
 fi
-
-set_aerial_asset "$asset_id"
-
-write_state "$period" "$asset_id"
-
-log "set period: $period ($asset_id)"
-log "schedule: morning=$MORNING_START day=$DAY_START evening=$EVENING_START night=$NIGHT_START source=$SCHEDULE_SOURCE"

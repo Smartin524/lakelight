@@ -14,7 +14,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
 xcrun swiftc -parse-as-library -O -warnings-as-errors \
   -target "$(uname -m)-apple-macosx13.0" \
-  "$project_dir/app/WallpaperControl.swift" \
+  "$project_dir"/app/*.swift \
   -o "$app/Contents/MacOS/WallpaperControl"
 
 # Day.svg in light appearance, Night.svg in dark; requires Xcode's actool.

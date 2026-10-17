@@ -67,34 +67,17 @@ private struct Schedule {
     var isFresh: Bool { values["SCHEDULE_DATE"] == Format.day.string(from: Date()) }
     var isSunBased: Bool { values["SCHEDULE_SOURCE"] == "sun" }
 
-    func minutes(_ period: Period) -> Int? {
-        guard let text = values[period.scheduleKey] else { return nil }
-        let parts = text.split(separator: ":").compactMap { Int($0) }
-        return parts.count == 2 ? parts[0] * 60 + parts[1] : nil
+    private var timeline: ScheduleTimeline? {
+        ScheduleTimeline(startTimes: Period.all.map { values[$0.scheduleKey] ?? "" })
     }
 
     // Mirrors the period selection in tahoe-time-wallpaper.zsh.
     func active(at date: Date) -> Period? {
-        let starts = Period.all.compactMap(minutes)
-        guard starts.count == 4 else { return nil }
-        let components = Calendar.current.dateComponents([.hour, .minute], from: date)
-        let now = (components.hour ?? 0) * 60 + (components.minute ?? 0)
-        if now >= starts[3] || now < starts[0] { return Period.all[3] }
-        if now >= starts[2] { return Period.all[2] }
-        if now >= starts[1] { return Period.all[1] }
-        return Period.all[0]
+        timeline.map { Period.all[$0.activeIndex(at: date)] }
     }
 
     func next(after date: Date) -> (period: Period, date: Date)? {
-        let calendar = Calendar.current
-        let startOfDay = calendar.startOfDay(for: date)
-        let upcoming = Period.all.compactMap { period -> (Period, Date)? in
-            guard let minutes = minutes(period) else { return nil }
-            var start = startOfDay.addingTimeInterval(TimeInterval(minutes * 60))
-            if start <= date { start = calendar.date(byAdding: .day, value: 1, to: start) ?? start }
-            return (period, start)
-        }
-        return upcoming.min { $0.1 < $1.1 }.map { (period: $0.0, date: $0.1) }
+        timeline?.next(after: date).map { (period: Period.all[$0.index], date: $0.date) }
     }
 }
 
@@ -232,37 +215,72 @@ private final class WallpaperModel: ObservableObject {
     @Published var status: Status?
     @Published var heroImages: [String: NSImage] = [:]
 
-    let thumbnails: [String: NSImage]
-    let missingVideos: Set<String>
-    private let locationFetcher = LocationFetcher()
+    @Published var thumbnails: [String: NSImage] = [:]
+    @Published var missingVideos: Set<String> = []
+    private let thumbnailDirectory: URL
+    private let videoDirectory: URL
+    private let heroImageLoader: @Sendable (URL) async -> CGImage?
+    private var heroLoadTokens: [String: UUID] = [:]
+    private lazy var locationFetcher = LocationFetcher()
     private var clearStatus: Task<Void, Never>?
 
-    init() {
+    init(
+        thumbnailDirectory: URL = Paths.thumbnails,
+        videoDirectory: URL = Paths.videos,
+        heroImageLoader: @escaping @Sendable (URL) async -> CGImage? = { url in
+            await WallpaperModel.extractHeroImage(from: url)
+        }
+    ) {
+        self.thumbnailDirectory = thumbnailDirectory
+        self.videoDirectory = videoDirectory
+        self.heroImageLoader = heroImageLoader
+        refreshResources()
+    }
+
+    private func refreshResources() {
         var thumbnails: [String: NSImage] = [:]
         var missing: Set<String> = []
         for period in Period.all {
-            thumbnails[period.asset] = NSImage(contentsOf: Paths.thumbnails.appendingPathComponent(period.asset + ".png"))
-            if !FileManager.default.fileExists(atPath: Paths.videos.appendingPathComponent(period.asset + ".mov").path) {
+            thumbnails[period.asset] = NSImage(contentsOf: thumbnailDirectory.appendingPathComponent(period.asset + ".png"))
+            if !FileManager.default.fileExists(atPath: videoDirectory.appendingPathComponent(period.asset + ".mov").path) {
                 missing.insert(period.asset)
+                heroImages.removeValue(forKey: period.asset)
+                // An extraction started before removal must not restore a stale preview.
+                heroLoadTokens.removeValue(forKey: period.asset)
             }
         }
         self.thumbnails = thumbnails
         self.missingVideos = missing
+        if let active = schedule.active(at: Date()) {
+            loadHeroImage(for: active.asset)
+        }
     }
 
-    // Thumbnails are tiny, so the hero card uses a frame from the 4K video, extracted once per asset.
+    // A failed read can be retried after an in-progress system download finishes.
     func loadHeroImage(for asset: String) {
-        guard heroImages[asset] == nil, !missingVideos.contains(asset) else { return }
-        let url = Paths.videos.appendingPathComponent(asset + ".mov")
+        guard heroImages[asset] == nil,
+              !missingVideos.contains(asset),
+              heroLoadTokens[asset] == nil else { return }
+        let token = UUID()
+        heroLoadTokens[asset] = token
+        let url = videoDirectory.appendingPathComponent(asset + ".mov")
         Task {
-            let frame = await Task.detached(priority: .utility) { () -> CGImage? in
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-                generator.maximumSize = CGSize(width: 1600, height: 1600)
-                generator.appliesPreferredTrackTransform = true
-                return try? generator.copyCGImage(at: CMTime(seconds: 2, preferredTimescale: 600), actualTime: nil)
-            }.value
-            if let frame { heroImages[asset] = NSImage(cgImage: frame, size: .zero) }
+            let frame = await heroImageLoader(url)
+            guard heroLoadTokens[asset] == token else { return }
+            heroLoadTokens.removeValue(forKey: asset)
+            guard let frame, !missingVideos.contains(asset),
+                  FileManager.default.fileExists(atPath: url.path) else { return }
+            heroImages[asset] = NSImage(cgImage: frame, size: .zero)
         }
+    }
+
+    nonisolated private static func extractHeroImage(from url: URL) async -> CGImage? {
+        await Task.detached(priority: .utility) { () -> CGImage? in
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+            generator.maximumSize = CGSize(width: 1600, height: 1600)
+            generator.appliesPreferredTrackTransform = true
+            return try? generator.copyCGImage(at: CMTime(seconds: 2, preferredTimescale: 600), actualTime: nil)
+        }.value
     }
 
     func refresh() async {
@@ -279,6 +297,7 @@ private final class WallpaperModel: ObservableObject {
             Self.collectDesktopAssets(plist, into: &assets)
         }
         appliedAssets = assets
+        refreshResources()
     }
 
     // Same rule as current_aerial_asset in the script: the first aerial choice of Desktop/Linked nodes.
