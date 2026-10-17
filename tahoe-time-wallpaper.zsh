@@ -156,6 +156,11 @@ load_saved_location() {
   done < "$LOCATION_FILE"
 }
 
+# Times are stored as local clock times, so a cached schedule is only valid in the zone it was built for.
+current_timezone() {
+  print -r -- "${TZ:-$(readlink /etc/localtime | sed 's|.*/zoneinfo/||')}"
+}
+
 write_fallback_schedule() {
   if ! valid_schedule "$FALLBACK_MORNING" "$FALLBACK_DAY" "$FALLBACK_EVENING" "$FALLBACK_NIGHT"; then
     FALLBACK_MORNING=06:00 FALLBACK_DAY=10:00 FALLBACK_EVENING=17:00 FALLBACK_NIGHT=20:00
@@ -163,6 +168,7 @@ write_fallback_schedule() {
   {
     echo "SCHEDULE_DATE=$(date +%Y-%m-%d)"
     echo "SCHEDULE_SOURCE=fallback"
+    echo "SCHEDULE_TZ=$(current_timezone)"
     echo "MORNING_START=$FALLBACK_MORNING"
     echo "DAY_START=$FALLBACK_DAY"
     echo "EVENING_START=$FALLBACK_EVENING"
@@ -172,12 +178,12 @@ write_fallback_schedule() {
 
 # Parses the schedule file as data instead of sourcing it.
 read_schedule() {
-  SCHEDULE_DATE="" SCHEDULE_SOURCE="" MORNING_START="" DAY_START="" EVENING_START="" NIGHT_START=""
+  SCHEDULE_DATE="" SCHEDULE_SOURCE="" SCHEDULE_TZ="" MORNING_START="" DAY_START="" EVENING_START="" NIGHT_START=""
   [[ -f "$SCHEDULE_FILE" ]] || return 0
   local key value
   while IFS='=' read -r key value; do
     case "$key" in
-      SCHEDULE_DATE|SCHEDULE_SOURCE|MORNING_START|DAY_START|EVENING_START|NIGHT_START)
+      SCHEDULE_DATE|SCHEDULE_SOURCE|SCHEDULE_TZ|MORNING_START|DAY_START|EVENING_START|NIGHT_START)
         typeset -g "$key=$value" ;;
     esac
   done < "$SCHEDULE_FILE"
@@ -188,8 +194,9 @@ refresh_schedule_if_needed() {
   today="$(date +%Y-%m-%d)"
 
   read_schedule
-  # A fallback schedule is retried on every check until sun times are available.
-  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" ]] && \
+  # A fallback schedule is retried on every check until sun times are available;
+  # a time zone change (travel) also forces a rebuild.
+  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" && "$SCHEDULE_TZ" == "$(current_timezone)" ]] && \
       valid_schedule "$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START"; then
     return 0
   fi
@@ -261,6 +268,7 @@ refresh_schedule_if_needed() {
   {
     echo "SCHEDULE_DATE=$today"
     echo "SCHEDULE_SOURCE=sun"
+    echo "SCHEDULE_TZ=$(current_timezone)"
     echo "LOCATION_SOURCE=$location_source"
     echo "LATITUDE=$lat"
     echo "LONGITUDE=$lon"

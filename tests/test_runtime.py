@@ -143,6 +143,13 @@ refresh_schedule_if_needed''', schedule, fixture)
         self.assertEqual(values["SCHEDULE_SOURCE"], "sun")
         self.assertEqual([values[key + "_START"] for key in ["MORNING", "DAY", "EVENING", "NIGHT"]], ["05:00", "07:30", "22:30", "00:30"])
 
+    def test_cache_from_another_time_zone_is_rebuilt(self):
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        cached = f"SCHEDULE_DATE={today}\nSCHEDULE_SOURCE=sun\nSCHEDULE_TZ=Asia/Ho_Chi_Minh\nMORNING_START=05:51\nDAY_START=08:21\nEVENING_START=16:17\nNIGHT_START=18:17\n"
+        values = self.refresh(today + "T06:00:00+00:00", today + "T18:00:00+00:00", cached)
+        self.assertEqual(values["SCHEDULE_TZ"], "UTC")
+        self.assertEqual(values["MORNING_START"], "06:00")
+
     def test_overlapping_or_invalid_sun_times_use_fallback(self):
         for sunrise, sunset in [("2026-10-06T10:00:00Z", "2026-10-06T12:00:00Z"), ("broken", "broken")]:
             values = self.refresh(sunrise, sunset)
