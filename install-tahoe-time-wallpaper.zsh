@@ -61,6 +61,6 @@ echo "Check interval: $CHECK_INTERVAL_SECONDS seconds"
 if [[ -n "$MANUAL_LATITUDE" && -n "$MANUAL_LONGITUDE" ]]; then
   echo "Manual location: $MANUAL_LATITUDE,$MANUAL_LONGITUDE"
 else
-  echo "Location: saved location (set in the app) or IP geolocation, refreshed daily"
+  echo "Location: system location via Lakelight (open the app to authorize), saved coordinates, or fixed times; IP is opt-in"
 fi
 echo "Log: $HOME/Library/Logs/tahoe-time-wallpaper.log"

@@ -24,7 +24,7 @@ def main():
             "xcrun", "swiftc", "-parse-as-library", "-warnings-as-errors",
             "-target", platform.machine() + "-apple-macosx13.0",
             "-module-cache-path", str(work / "modules"),
-            str(PROJECT / "app/ScheduleTimeline.swift"), str(harness),
+            str(PROJECT / "app/ScheduleTimeline.swift"), str(PROJECT / "app/LocationService.swift"), str(harness),
             "-o", str(executable),
         ], check=True)
         subprocess.run([str(executable)], check=True)

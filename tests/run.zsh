@@ -15,4 +15,11 @@ xcrun swiftc -warnings-as-errors \
   "$project_dir/tests/ScheduleTimelineTests.swift" \
   -o "$test_dir/schedule-checks"
 "$test_dir/schedule-checks"
+xcrun swiftc -warnings-as-errors \
+  -target "$(uname -m)-apple-macosx13.0" \
+  -module-cache-path "$test_dir/modules" \
+  "$project_dir/app/LocationService.swift" \
+  "$project_dir/tests/LocationServiceTests.swift" \
+  -o "$test_dir/location-checks"
+"$test_dir/location-checks"
 python3 "$project_dir/tests/test_wallpaper_resources.py"

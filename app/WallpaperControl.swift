@@ -88,10 +88,11 @@ private struct CommandResult: Sendable {
 
 private enum Commands {
     // No shell interpolation: paths and arguments are passed separately.
-    static func run(_ executable: String, _ arguments: [String]) -> CommandResult {
+    static func run(_ executable: String, _ arguments: [String], environment: [String: String]? = nil) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        process.environment = environment
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
@@ -109,8 +110,12 @@ private enum Commands {
         run("/bin/launchctl", ["print", "\(Paths.domain)/\(Paths.label)"]).code == 0
     }
 
-    static func check() -> CommandResult {
-        run("/bin/zsh", [Paths.runtime.path])
+    static func check(applyWallpaper: Bool = true) -> CommandResult {
+        var environment = ProcessInfo.processInfo.environment
+        // The UI has already attempted Core Location before this command.
+        environment["LAKELIGHT_SKIP_LOCATION_REFRESH"] = "1"
+        let arguments = [Paths.runtime.path] + (applyWallpaper ? [] : ["--schedule-only"])
+        return run("/bin/zsh", arguments, environment: environment)
     }
 
     static func toggle(_ enabled: Bool) -> CommandResult {
@@ -143,61 +148,6 @@ private func readEnv(_ url: URL) -> [String: String] {
     return values
 }
 
-private enum LocationError: LocalizedError {
-    case denied, unavailable
-
-    var errorDescription: String? {
-        switch self {
-        case .denied: return "没有定位权限，请在“系统设置 › 隐私与安全性 › 定位服务”中允许 Lakelight"
-        case .unavailable: return "暂时无法获取当前位置"
-        }
-    }
-}
-
-@MainActor
-private final class LocationFetcher: NSObject, CLLocationManagerDelegate {
-    private let manager = CLLocationManager()
-    private var continuation: CheckedContinuation<CLLocationCoordinate2D, Error>?
-
-    func request() async throws -> CLLocationCoordinate2D {
-        manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyKilometer
-        return try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            handleAuthorization(manager.authorizationStatus)
-        }
-    }
-
-    private func handleAuthorization(_ status: CLAuthorizationStatus) {
-        switch status {
-        case .notDetermined: manager.requestWhenInUseAuthorization()
-        case .denied, .restricted: finish(.failure(LocationError.denied))
-        default: manager.requestLocation()
-        }
-    }
-
-    private func finish(_ result: Result<CLLocationCoordinate2D, Error>) {
-        continuation?.resume(with: result)
-        continuation = nil
-    }
-
-    nonisolated func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
-        let status = manager.authorizationStatus
-        Task { @MainActor in
-            if self.continuation != nil, status != .notDetermined { self.handleAuthorization(status) }
-        }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-        guard let coordinate = locations.last?.coordinate else { return }
-        Task { @MainActor in self.finish(.success(coordinate)) }
-    }
-
-    nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
-        Task { @MainActor in self.finish(.failure(LocationError.unavailable)) }
-    }
-}
-
 private enum Status: Equatable {
     case working(String)
     case success(String)
@@ -221,7 +171,9 @@ private final class WallpaperModel: ObservableObject {
     private let videoDirectory: URL
     private let heroImageLoader: @Sendable (URL) async -> CGImage?
     private var heroLoadTokens: [String: UUID] = [:]
-    private lazy var locationFetcher = LocationFetcher()
+    private let locationStore = LocationStore(url: Paths.location)
+    private lazy var locationService = LocationService(store: locationStore)
+    private var lastLocationAttempt = Date.distantPast
     private var clearStatus: Task<Void, Never>?
 
     init(
@@ -325,30 +277,53 @@ private final class WallpaperModel: ObservableObject {
     }
 
     func checkNow() {
-        perform("已按当前时段应用壁纸") { Commands.check() }
+        guard !busy else { return }
+        Task { await updateLocationAndWallpaper(allowPrompt: true, applyWallpaper: true) }
+    }
+
+    // Opening the app asks for initial permission. Subsequent background checks never prompt.
+    func start() async {
+        await refresh()
+        guard !busy else { return }
+        await updateLocationAndWallpaper(allowPrompt: true, applyWallpaper: enabled)
+    }
+
+    func refreshLocationIfNeeded() async {
+        guard !busy, locationStore.read().needsRefresh(),
+              Date().timeIntervalSince(lastLocationAttempt) >= 600 else { return }
+        await updateLocationAndWallpaper(allowPrompt: false, applyWallpaper: enabled)
+    }
+
+    private func updateLocationAndWallpaper(allowPrompt: Bool, applyWallpaper: Bool, force: Bool = false) async {
+        guard !busy else { return }
+        busy = true
+        lastLocationAttempt = Date()
+        show(.working("正在检查位置和时间表…"))
+        let outcome = await locationService.refresh(allowPrompt: allowPrompt, force: force)
+        let result = await Task.detached { Commands.check(applyWallpaper: applyWallpaper) }.value
+        await refresh()
+        busy = false
+        if result.code != 0 {
+            show(.failure("操作失败：\(result.output.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240))"))
+        } else if case .failed(let message) = outcome {
+            let fallback = locationStore.read().coordinate == nil ? "使用固定备用时间" : "沿用已保存位置"
+            show(.failure("\(message)；\(fallback)"))
+        } else {
+            show(.success(applyWallpaper ? "已按当前时段应用壁纸" : "已更新位置"))
+        }
     }
 
     func useCurrentLocation() {
         guard !busy else { return }
-        busy = true
-        show(.working("正在获取当前位置…"))
-        Task {
-            do {
-                let coordinate = try await locationFetcher.request()
-                busy = false
-                saveLocation(latitude: coordinate.latitude, longitude: coordinate.longitude, source: "corelocation")
-            } catch {
-                busy = false
-                show(.failure(error.localizedDescription))
-            }
-        }
+        do { try locationStore.setMode(.system) }
+        catch { show(.failure("无法保存定位方式：\(error.localizedDescription)")); return }
+        Task { await updateLocationAndWallpaper(allowPrompt: true, applyWallpaper: enabled, force: true) }
     }
 
-    func saveLocation(latitude: Double, longitude: Double, source: String) {
-        let content = String(format: "LATITUDE=%.4f\nLONGITUDE=%.4f\nSOURCE=%@\n", latitude, longitude, source)
+    func saveLocation(latitude: Double, longitude: Double) {
+        guard !busy else { return }
         do {
-            try FileManager.default.createDirectory(at: Paths.state, withIntermediateDirectories: true)
-            try content.write(to: Paths.location, atomically: true, encoding: .utf8)
+            try locationStore.save(CLLocationCoordinate2D(latitude: latitude, longitude: longitude), mode: .manual)
         } catch {
             show(.failure("无法保存位置：\(error.localizedDescription)"))
             return
@@ -356,14 +331,17 @@ private final class WallpaperModel: ObservableObject {
         recalculate("已更新位置并重新计算时间表")
     }
 
-    func useAutomaticLocation() {
-        try? FileManager.default.removeItem(at: Paths.location)
-        recalculate("已改回按 IP 自动定位")
+    func useIPLocation() {
+        guard !busy else { return }
+        do { try locationStore.setMode(.ip) }
+        catch { show(.failure("无法保存定位方式：\(error.localizedDescription)")); return }
+        recalculate("已改为 IP 定位，VPN 可能影响结果")
     }
 
     private func recalculate(_ success: String) {
         try? FileManager.default.removeItem(at: Paths.schedule)
-        perform(success) { Commands.check() }
+        let applyWallpaper = enabled
+        perform(success) { Commands.check(applyWallpaper: applyWallpaper) }
     }
 
     private func perform(_ success: String, action: @escaping @Sendable () -> CommandResult) {
@@ -394,27 +372,33 @@ private final class WallpaperModel: ObservableObject {
     }
 
     var locationSummary: (title: String, detail: String?) {
-        let source = schedule["LOCATION_SOURCE"] ?? savedLocation["SOURCE"]
-        let latitude = schedule["LATITUDE"] ?? savedLocation["LATITUDE"]
-        let longitude = schedule["LONGITUDE"] ?? savedLocation["LONGITUDE"]
-        var coordinates: String?
-        if let lat = latitude.flatMap(Double.init), let lon = longitude.flatMap(Double.init) {
-            coordinates = String(format: "%.2f°, %.2f°", lat, lon)
-        }
+        let settings = LocationSettings(values: savedLocation)
         let title: String
-        var detail: String?
-        switch source {
-        case "corelocation": title = "当前位置"
-        case "manual": title = "手动设置"
-        case "china-ip", "ipwho.is", "ipapi.co":
+        let detail: String?
+        let coordinate: CLLocationCoordinate2D?
+        switch settings.mode {
+        case .system:
+            coordinate = settings.coordinate
+            title = coordinate == nil ? "系统定位未就绪" : "系统定位"
+            if coordinate == nil { detail = "允许定位后自动更新；当前使用固定备用时间" }
+            else if settings.needsRefresh() { detail = "暂用已保存位置，等待系统定位更新" }
+            else { detail = schedule.isSunBased ? nil : "日出日落暂不可用，使用固定备用时间" }
+        case .manual:
+            coordinate = settings.coordinate
+            title = "手动设置"
+            detail = schedule.isSunBased ? nil : "当前使用固定备用时间"
+        case .ip:
+            if let lat = schedule["LATITUDE"].flatMap(Double.init),
+               let lon = schedule["LONGITUDE"].flatMap(Double.init) {
+                coordinate = CLLocationCoordinate2D(latitude: lat, longitude: lon)
+            } else { coordinate = nil }
             title = "IP 定位"
             detail = "使用 VPN 时可能不准"
-        default:
-            title = schedule.isSunBased ? "未知来源" : "未获取到位置"
-            detail = schedule.isSunBased ? nil : "正在使用固定备用时间"
         }
+        let coordinates = coordinate.map { String(format: "%.2f°, %.2f°", $0.latitude, $0.longitude) }
         return (coordinates.map { "\(title) · \($0)" } ?? title, detail)
     }
+
 }
 
 // MARK: - Views
@@ -438,15 +422,17 @@ private struct ControlView: View {
         .padding(.top, 14)
         .padding(.bottom, 20)
         .frame(width: 640)
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
-        .task { await model.refresh() }
-        .onReceive(timer) { _ in if !model.busy { Task { await model.refresh() } } }
+        .background(FixedWindow())
+        .task { await model.start() }
+        .onReceive(timer) { _ in if !model.busy { Task { await model.refresh(); await model.refreshLocationIfNeeded() } } }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if !model.busy { Task { await model.refresh() } }
+            if !model.busy { Task { await model.refresh(); await model.refreshLocationIfNeeded() } }
         }
         .sheet(isPresented: $editingLocation) {
             LocationSheet(initial: model.savedLocation) { latitude, longitude in
-                model.saveLocation(latitude: latitude, longitude: longitude, source: "manual")
+                model.saveLocation(latitude: latitude, longitude: longitude)
             }
         }
     }
@@ -455,7 +441,7 @@ private struct ControlView: View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Lakelight").font(.title2.weight(.semibold))
-                Text(model.enabled ? "按日出日落自动切换太浩湖动态壁纸" : "自动切换已暂停")
+                Text("太浩湖边的一日")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -516,10 +502,10 @@ private struct ControlView: View {
             }
             Spacer()
             Menu("更改位置") {
-                Button("使用当前位置", action: model.useCurrentLocation)
+                Button("系统定位（推荐）", action: model.useCurrentLocation)
                 Button("手动输入坐标…") { editingLocation = true }
                 Divider()
-                Button("按 IP 自动定位", action: model.useAutomaticLocation)
+                Button("IP 定位（受 VPN 影响）", action: model.useIPLocation)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
@@ -595,6 +581,7 @@ private struct HeroCard: View {
             .shadow(color: .black.opacity(0.35), radius: 6, y: 1)
             .padding(18)
         }
+        .frame(height: 210)
         .overlay(alignment: .topTrailing) {
             HStack(spacing: 6) {
                 Image(systemName: "clock")
@@ -750,7 +737,6 @@ private struct LocationSheet: View {
     }
 }
 
-@main
 struct WallpaperControlApp: App {
     @AppStorage("appearanceMode") private var appearanceMode = "system"
 
@@ -781,6 +767,30 @@ struct WallpaperControlApp: App {
                 }
                 .pickerStyle(.inline)
             }
+        }
+    }
+}
+
+// launchd uses the same signed app executable for Core Location without opening a window.
+// First-time permission is requested only by the foreground app.
+@main
+private enum LakelightEntry {
+    @MainActor
+    static func main() {
+        if CommandLine.arguments.contains("--refresh-location") {
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            Task { @MainActor in
+                let service = LocationService(store: LocationStore(url: Paths.location))
+                let outcome = await service.refresh(allowPrompt: false)
+                if case .failed(let message) = outcome {
+                    print("System location unavailable: \(message)")
+                    exit(1)
+                }
+                exit(0)
+            }
+            NSApplication.shared.run()
+        } else {
+            WallpaperControlApp.main()
         }
     }
 }

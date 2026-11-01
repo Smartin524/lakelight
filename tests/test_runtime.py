@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shlex
 import subprocess
 import tempfile
 import unittest
@@ -26,7 +27,9 @@ class RuntimeTests(unittest.TestCase):
 
     def shell(self, body, *args):
         result = subprocess.run(
-            ["/bin/zsh", "-c", 'source "$1" --functions-only\n' + body,
+            ["/bin/zsh", "-c", 'source "$1" --functions-only\n'
+             'LOCATION_HELPER=/nonexistent-lakelight-test-helper\n'
+             'MANUAL_LATITUDE="" MANUAL_LONGITUDE=""\n' + body,
              "test", str(SCRIPT), *map(str, args)],
             env={**os.environ, "TZ": "UTC", "XDG_STATE_HOME": str(self.directory / "unused-state")},
             text=True, capture_output=True, check=True,
@@ -156,6 +159,166 @@ refresh_schedule_if_needed''', schedule, fixture)
             self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
             self.assertEqual(values["MORNING_START"], "06:00")
             self.assertEqual(values["NIGHT_START"], "20:00")
+
+    def refresh_location(self, location=None, cached=None, setup=""):
+        schedule = self.directory / "location-schedule.env"
+        location_file = self.directory / "location.env"
+        requests = self.directory / "requests.txt"
+        for path, content in [(schedule, cached), (location_file, location)]:
+            if content is None:
+                path.unlink(missing_ok=True)
+            else:
+                path.write_text(content)
+        requests.write_text("")
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        fixture = self.directory / "location-sun.json"
+        fixture.write_text(json.dumps({"results": {
+            "sunrise": today + "T06:00:00+00:00", "sunset": today + "T18:00:00+00:00",
+        }}))
+        self.shell('''SCHEDULE_FILE="$2"
+LOCATION_FILE="$3"
+REQUESTS="$4"
+SUN_FIXTURE="$5"
+fetch() {
+  print -r -- "$1" >> "$REQUESTS"
+  case "$1" in
+    https://api.sunrise-sunset.org/*) cat "$SUN_FIXTURE" ;;
+    https://ipwho.is/) print -r -- '{"latitude":39.96,"longitude":-83.00}' ;;
+  esac
+}
+''' + setup + '\nrefresh_schedule_if_needed', schedule, location_file, requests, fixture)
+        return (dict(line.split("=", 1) for line in schedule.read_text().splitlines()),
+                requests.read_text().splitlines(), schedule.read_text())
+
+    def make_location_helper(self, script, supported=True):
+        contents = self.directory / "Helper.app/Contents"
+        helper = contents / "MacOS/WallpaperControl"
+        helper.parent.mkdir(parents=True, exist_ok=True)
+        helper.write_text("#!/bin/sh\n" + script)
+        helper.chmod(0o755)
+        (contents / "Info.plist").write_bytes(plistlib.dumps(
+            {"LakelightBackgroundLocationVersion": 1} if supported else {}))
+        return 'LOCATION_HELPER="${LOCATION_FILE:h}/Helper.app/Contents/MacOS/WallpaperControl"'
+
+    def test_default_and_invalid_modes_never_request_ip(self):
+        for location in [None, "MODE=invalid\n", "SOURCE=ipwho.is\nLATITUDE=39.96\nLONGITUDE=-83\n"]:
+            with self.subTest(location=location):
+                values, requests, _ = self.refresh_location(location)
+                self.assertEqual(requests, [])
+                self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+                self.assertEqual(values["NIGHT_START"], "20:00")
+
+    def test_legacy_ip_schedule_is_invalidated_immediately(self):
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        cached = (f"SCHEDULE_DATE={today}\nSCHEDULE_SOURCE=sun\nSCHEDULE_TZ=UTC\n"
+                  "LOCATION_SOURCE=ipwho.is\nLATITUDE=39.96\nLONGITUDE=-83\n"
+                  "MORNING_START=19:53\nDAY_START=22:23\nEVENING_START=05:23\nNIGHT_START=07:23\n")
+        values, requests, _ = self.refresh_location(cached=cached)
+        self.assertEqual(requests, [])
+        self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+        self.assertEqual(values["DAY_START"], "10:00")
+
+    def test_schedule_only_cli_refreshes_without_wallpaper_files(self):
+        state_root = self.directory / "state"
+        state = state_root / "wallpaper-rotator"
+        state.mkdir(parents=True)
+        schedule = state / "tahoe-schedule.env"
+        today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+        schedule.write_text(
+            f"SCHEDULE_DATE={today}\nSCHEDULE_SOURCE=sun\nSCHEDULE_TZ=UTC\n"
+            "LOCATION_SOURCE=ipwho.is\nLATITUDE=39.96\nLONGITUDE=-83\n"
+            "MORNING_START=19:53\nDAY_START=22:23\nEVENING_START=05:23\nNIGHT_START=07:23\n")
+        subprocess.run(["/bin/zsh", str(SCRIPT), "--schedule-only"],
+            env={**os.environ, "HOME": str(self.directory / "empty-home"),
+                 "XDG_STATE_HOME": str(state_root), "TZ": "UTC",
+                 "MANUAL_LATITUDE": "", "MANUAL_LONGITUDE": ""},
+            text=True, capture_output=True, check=True)
+        values = dict(line.split("=", 1) for line in schedule.read_text().splitlines())
+        self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+        self.assertEqual(values["NIGHT_START"], "20:00")
+        self.assertEqual(list(state.iterdir()), [schedule], "Preview refresh must not create wallpaper state or backups")
+        self.assertFalse((self.directory / "empty-home").exists())
+
+    def test_schedule_only_never_calls_wallpaper_operations(self):
+        output = self.shell('''STATE_DIR="$2"
+trim_log() { :; }
+refresh_schedule_if_needed() { print refreshed; }
+current_aerial_asset() { print unexpected-read; return 1; }
+set_aerial_asset() { print unexpected-write; return 1; }
+write_state() { print unexpected-state; return 1; }
+killall() { print unexpected-kill; return 1; }
+main --schedule-only''', self.directory)
+        self.assertEqual(output, "refreshed")
+
+    def test_saved_system_or_legacy_manual_location_survives_helper_failure(self):
+        for location in [
+            "MODE=system\nSOURCE=corelocation\nLATITUDE=1.29\nLONGITUDE=103.85\n",
+            "SOURCE=manual\nLATITUDE=1.29\nLONGITUDE=103.85\n",
+        ]:
+            with self.subTest(location=location):
+                setup = self.make_location_helper("exit 1\n")
+                values, requests, _ = self.refresh_location(location, setup=setup)
+                self.assertEqual(values["LATITUDE"], "1.29")
+                self.assertEqual(values["SCHEDULE_SOURCE"], "sun")
+                self.assertEqual(len(requests), 1)
+                self.assertIn("api.sunrise-sunset.org", requests[0])
+
+    def test_system_helper_result_is_loaded_before_schedule_selection(self):
+        setup = self.make_location_helper('[ "$1" = --refresh-location ] || exit 1\n'
+            'printf "MODE=system\\nSOURCE=corelocation\\nLATITUDE=1.29\\nLONGITUDE=103.85\\n" > '
+            + shlex.quote(str(self.directory / "location.env")) + '\n')
+        values, requests, _ = self.refresh_location(setup=setup)
+        self.assertEqual(values["LOCATION_SOURCE"], "corelocation")
+        self.assertEqual(values["LATITUDE"], "1.29")
+        self.assertEqual(len(requests), 1)
+
+        values, requests, _ = self.refresh_location(setup=setup + '\nLAKELIGHT_SKIP_LOCATION_REFRESH=1')
+        self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+        self.assertEqual(requests, [], "Foreground checks must not repeat their completed location attempt")
+
+    def test_old_app_without_background_support_is_not_launched(self):
+        marker = self.directory / "unexpected-launch"
+        setup = self.make_location_helper('touch ' + shlex.quote(str(marker)), supported=False)
+        values, requests, _ = self.refresh_location(setup=setup)
+        self.assertFalse(marker.exists())
+        self.assertEqual(requests, [])
+        self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+
+    def test_ip_lookup_requires_explicit_mode_and_ignores_saved_coordinates(self):
+        values, requests, cache = self.refresh_location(
+            "MODE=ip\nSOURCE=corelocation\nLATITUDE=1.29\nLONGITUDE=103.85\n")
+        self.assertEqual(values["LOCATION_SOURCE"], "ipwho.is")
+        self.assertEqual(values["LATITUDE"], "39.96")
+        self.assertIn("https://ipwho.is/", requests)
+        _, requests, _ = self.refresh_location("MODE=ip\n", cache)
+        self.assertEqual(requests, [], "An unchanged IP preference keeps the daily cache")
+        values, requests, _ = self.refresh_location("MODE=system\n", cache)
+        self.assertEqual(requests, [], "Leaving IP mode must not retain or refresh its coordinates")
+        self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+
+    def test_changed_saved_location_invalidates_same_day_cache(self):
+        location = "MODE=system\nSOURCE=corelocation\nLATITUDE=1.29\nLONGITUDE=103.85\n"
+        _, _, cache = self.refresh_location(location)
+        _, requests, _ = self.refresh_location(location, cache)
+        self.assertEqual(requests, [], "An unchanged saved location keeps the daily cache")
+        values, requests, _ = self.refresh_location(location.replace("103.85", "104.85"), cache)
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(values["LONGITUDE"], "104.85")
+
+    def test_out_of_range_saved_coordinates_use_fallback_without_network(self):
+        for latitude, longitude in [(91, 103), (1, -181), ("nan", 1), (1, "$(touch nope)")]:
+            with self.subTest(latitude=latitude, longitude=longitude):
+                values, requests, _ = self.refresh_location(
+                    f"MODE=system\nSOURCE=corelocation\nLATITUDE={latitude}\nLONGITUDE={longitude}\n")
+                self.assertEqual(requests, [])
+                self.assertEqual(values["SCHEDULE_SOURCE"], "fallback")
+
+    def test_environment_coordinates_override_ip_preference(self):
+        values, requests, _ = self.refresh_location("MODE=ip\n", setup="MANUAL_LATITUDE=1 MANUAL_LONGITUDE=103")
+        self.assertEqual(values["LOCATION_SOURCE"], "manual")
+        self.assertEqual(values["LATITUDE"], "1")
+        self.assertEqual(len(requests), 1)
+        self.assertIn("api.sunrise-sunset.org", requests[0])
 
 
 if __name__ == "__main__":

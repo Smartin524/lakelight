@@ -38,12 +38,13 @@ metadata = {
     "CFBundleDisplayName": "Lakelight",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": "2.0",
-    "CFBundleVersion": "8",
+    "CFBundleVersion": "11",
     "LSMinimumSystemVersion": "13.0",
     "LSApplicationCategoryType": "public.app-category.utilities",
     "NSHighResolutionCapable": True,
     "NSLocationUsageDescription": "用于计算当地日出和日落时间，以便在合适的时刻切换壁纸。",
     "NSLocationWhenInUseUsageDescription": "用于计算当地日出和日落时间，以便在合适的时刻切换壁纸。",
+    "LakelightBackgroundLocationVersion": 1,
 }
 metadata.update(plistlib.loads(Path(sys.argv[2]).read_bytes()))
 Path(sys.argv[1]).write_bytes(plistlib.dumps(metadata))

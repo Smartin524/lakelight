@@ -6,6 +6,7 @@ STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/wallpaper-rotator"
 STATE_FILE="$STATE_DIR/tahoe-time-wallpaper-state"
 SCHEDULE_FILE="$STATE_DIR/tahoe-schedule.env"
 LOCATION_FILE="$STATE_DIR/location.env"
+LOCATION_HELPER="$HOME/Applications/Lakelight.app/Contents/MacOS/WallpaperControl"
 LOG_FILE="$HOME/Library/Logs/tahoe-time-wallpaper.log"
 LOG_PREFIX="[tahoe-time-wallpaper]"
 BACKUPS_TO_KEEP=10
@@ -41,6 +42,11 @@ trim_log() {
 
 is_coordinate() {
   [[ "$1" =~ '^-?[0-9]{1,3}(\.[0-9]+)?$' ]]
+}
+
+is_location() {
+  is_coordinate "$1" && is_coordinate "$2" && \
+    (( $1 >= -90 && $1 <= 90 && $2 >= -180 && $2 <= 180 ))
 }
 
 to_minutes() {
@@ -145,15 +151,36 @@ ip_api_coordinates() {
 }
 
 load_saved_location() {
-  [[ -z "$MANUAL_LATITUDE" && -z "$MANUAL_LONGITUDE" && -f "$LOCATION_FILE" ]] || return 0
+  LOCATION_MODE="" SAVED_LATITUDE="" SAVED_LONGITUDE="" SAVED_SOURCE=""
   local key value
-  while IFS='=' read -r key value; do
-    case "$key" in
-      LATITUDE) MANUAL_LATITUDE="$value" ;;
-      LONGITUDE) MANUAL_LONGITUDE="$value" ;;
-      SOURCE) MANUAL_SOURCE="$value" ;;
-    esac
-  done < "$LOCATION_FILE"
+  if [[ -f "$LOCATION_FILE" ]]; then
+    while IFS='=' read -r key value; do
+      case "$key" in
+        MODE) LOCATION_MODE="$value" ;;
+        LATITUDE) SAVED_LATITUDE="$value" ;;
+        LONGITUDE) SAVED_LONGITUDE="$value" ;;
+        SOURCE) SAVED_SOURCE="$value" ;;
+      esac
+    done < "$LOCATION_FILE"
+  fi
+  # Preserve existing manual settings. Missing or invalid preferences never opt in to IP lookup.
+  if [[ -z "$LOCATION_MODE" && "$SAVED_SOURCE" == manual ]]; then
+    LOCATION_MODE=manual
+  fi
+  case "$LOCATION_MODE" in
+    system|manual|ip) ;;
+    *) LOCATION_MODE=system ;;
+  esac
+}
+
+refresh_system_location() {
+  # The app checks permission and freshness itself; it never prompts from this background command.
+  [[ "${LAKELIGHT_SKIP_LOCATION_REFRESH:-0}" != 1 ]] || return 0
+  [[ -x "$LOCATION_HELPER" ]] || return 0
+  # Old app versions would interpret this as a normal GUI launch and never exit.
+  local helper_info="${LOCATION_HELPER:h:h}/Info.plist"
+  [[ "$(/usr/libexec/PlistBuddy -c 'Print :LakelightBackgroundLocationVersion' "$helper_info" 2>/dev/null)" == 1 ]] || return 0
+  "$LOCATION_HELPER" --refresh-location >/dev/null 2>&1 || true
 }
 
 # Times are stored as local clock times, so a cached schedule is only valid in the zone it was built for.
@@ -178,36 +205,46 @@ write_fallback_schedule() {
 
 # Parses the schedule file as data instead of sourcing it.
 read_schedule() {
-  SCHEDULE_DATE="" SCHEDULE_SOURCE="" SCHEDULE_TZ="" MORNING_START="" DAY_START="" EVENING_START="" NIGHT_START=""
+  SCHEDULE_DATE="" SCHEDULE_SOURCE="" SCHEDULE_TZ="" SCHEDULE_LOCATION_KEY="" MORNING_START="" DAY_START="" EVENING_START="" NIGHT_START=""
   [[ -f "$SCHEDULE_FILE" ]] || return 0
   local key value
   while IFS='=' read -r key value; do
     case "$key" in
-      SCHEDULE_DATE|SCHEDULE_SOURCE|SCHEDULE_TZ|MORNING_START|DAY_START|EVENING_START|NIGHT_START)
+      SCHEDULE_DATE|SCHEDULE_SOURCE|SCHEDULE_TZ|SCHEDULE_LOCATION_KEY|MORNING_START|DAY_START|EVENING_START|NIGHT_START)
         typeset -g "$key=$value" ;;
     esac
   done < "$SCHEDULE_FILE"
 }
 
 refresh_schedule_if_needed() {
-  local today
+  local today coordinates lat="" lon="" location_source="" location_key
   today="$(date +%Y-%m-%d)"
+
+  load_saved_location
+  if [[ -n "$MANUAL_LATITUDE" || -n "$MANUAL_LONGITUDE" ]]; then
+    lat="$MANUAL_LATITUDE" lon="$MANUAL_LONGITUDE" location_source=manual
+    location_key="environment:$lat:$lon"
+  else
+    if [[ "$LOCATION_MODE" == system ]]; then
+      refresh_system_location
+      load_saved_location
+    fi
+    if [[ "$LOCATION_MODE" != ip && ( "$SAVED_SOURCE" == manual || "$SAVED_SOURCE" == corelocation ) ]]; then
+      lat="$SAVED_LATITUDE" lon="$SAVED_LONGITUDE" location_source="$SAVED_SOURCE"
+    fi
+    location_key="$LOCATION_MODE:$location_source:$lat:$lon"
+  fi
 
   read_schedule
   # A fallback schedule is retried on every check until sun times are available;
-  # a time zone change (travel) also forces a rebuild.
-  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" && "$SCHEDULE_TZ" == "$(current_timezone)" ]] && \
+  # a changed location, preference, or time zone also forces a rebuild. Old IP caches have no key.
+  if [[ "$SCHEDULE_DATE" == "$today" && "$SCHEDULE_SOURCE" == "sun" && "$SCHEDULE_TZ" == "$(current_timezone)" && \
+      "$SCHEDULE_LOCATION_KEY" == "$location_key" ]] && \
       valid_schedule "$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START"; then
     return 0
   fi
 
-  local coordinates lat="" lon="" location_source=""
-  MANUAL_SOURCE="manual"
-  load_saved_location
-
-  if [[ -n "$MANUAL_LATITUDE" && -n "$MANUAL_LONGITUDE" ]]; then
-    lat="$MANUAL_LATITUDE" lon="$MANUAL_LONGITUDE" location_source="$MANUAL_SOURCE"
-  else
+  if [[ "$LOCATION_MODE" == ip && -z "$MANUAL_LATITUDE" && -z "$MANUAL_LONGITUDE" ]]; then
     local source url
     for source url in \
       china-ip "" \
@@ -219,14 +256,14 @@ refresh_schedule_if_needed() {
         coordinates="$(ip_api_coordinates "$url")"
       fi
       lat="${coordinates%% *}" lon="${coordinates##* }"
-      if is_coordinate "$lat" && is_coordinate "$lon"; then
+      if is_location "$lat" "$lon"; then
         location_source="$source"
         break
       fi
     done
   fi
 
-  if ! is_coordinate "$lat" || ! is_coordinate "$lon"; then
+  if ! is_location "$lat" "$lon"; then
     log "location unavailable, using fallback schedule"
     write_fallback_schedule
     read_schedule
@@ -269,6 +306,7 @@ refresh_schedule_if_needed() {
     echo "SCHEDULE_DATE=$today"
     echo "SCHEDULE_SOURCE=sun"
     echo "SCHEDULE_TZ=$(current_timezone)"
+    echo "SCHEDULE_LOCATION_KEY=$location_key"
     echo "LOCATION_SOURCE=$location_source"
     echo "LATITUDE=$lat"
     echo "LONGITUDE=$lon"
@@ -473,6 +511,8 @@ main() {
   mkdir -p "$STATE_DIR"
   trim_log
   refresh_schedule_if_needed
+  # A paused app still needs an up-to-date preview without applying it to the desktop.
+  [[ "${1:-}" == --schedule-only ]] && return 0
 
   now_minutes="$(to_minutes "$(date +%H:%M)")"
   period="$(period_at "$now_minutes" "$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START")"
@@ -499,6 +539,8 @@ main() {
 }
 
 # Tests source the real functions without touching the wallpaper store or launchd.
-if [[ "${1:-}" != "--functions-only" ]]; then
-  main
-fi
+case "${1:-}" in
+  --functions-only) ;;
+  ""|--schedule-only) main "$@" ;;
+  *) print -u2 -- "Usage: ${0:t} [--schedule-only]"; exit 2 ;;
+esac
