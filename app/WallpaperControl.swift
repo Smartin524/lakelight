@@ -789,8 +789,27 @@ private enum LakelightEntry {
                 exit(0)
             }
             NSApplication.shared.run()
+        } else if CommandLine.arguments.contains("--watch-wake") {
+            watchWake()
         } else {
             WallpaperControlApp.main()
         }
+    }
+
+    /// Kept alive by its own LaunchAgent: after each wake, kick the rotator job once so the
+    /// wallpaper catches up right away instead of waiting for the next interval.
+    /// kickstart (without -k) does nothing while the job is already running, and fails harmlessly
+    /// when the rotator is switched off, so runs never overlap and the off switch is respected.
+    @MainActor
+    private static func watchWake() {
+        _ = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            // Let the clock, network and wallpaper agent settle after waking.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                _ = Commands.run("/bin/launchctl", ["kickstart", "\(Paths.domain)/\(Paths.label)"])
+            }
+        }
+        RunLoop.main.run()
     }
 }

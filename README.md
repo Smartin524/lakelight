@@ -5,6 +5,7 @@
 ## 工作方式
 
 - 一个 LaunchAgent（`com.local.tahoe-time-wallpaper`）每 10 分钟运行一次 `tahoe-time-wallpaper.zsh`。
+- 另一个 LaunchAgent（`com.local.lakelight-wake`）让 Lakelight 以无窗口模式（`--watch-wake`）常驻，约 8 MB 内存、平时不占 CPU。每次电脑从休眠唤醒后约 5 秒，它会立刻触发一次检查，不用等下一个 10 分钟。
 - 每天第一次运行时，脚本根据位置向 sunrise-sunset.org 获取日出日落时间，生成当天的时间表：
   - 清晨 = 日出
   - 白天 = 日出 + 2.5 小时
@@ -50,5 +51,5 @@ rm -rf ~/Applications/Lakelight.app
 ## 已知情况
 
 - 四段太浩湖视频由系统下载，存放在 `~/Library/Application Support/com.apple.wallpaper/aerials/videos/`。系统有时会把它们当作缓存清理掉，这时桌面会退回到 Golden Gate。在“系统设置 › 墙纸”里重新选一次太浩湖场景，或重新下载对应的 `.mov` 即可恢复。
-- 切换依赖定时检查，实际切换时间比计划最多晚一个检查间隔；电脑休眠期间不会切换，唤醒后的下一次检查会补上。
+- 切换依赖定时检查，实际切换时间比计划最多晚一个检查间隔；电脑休眠期间不会切换，唤醒后几秒内会补上。
 - 本工具直接修改系统的壁纸配置文件（`com.apple.wallpaper/Store/Index.plist`），这不是公开接口，未来的 macOS 版本可能需要调整。

@@ -38,7 +38,7 @@ metadata = {
     "CFBundleDisplayName": "Lakelight",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": "2.0",
-    "CFBundleVersion": "11",
+    "CFBundleVersion": "12",
     "LSMinimumSystemVersion": "13.0",
     "LSApplicationCategoryType": "public.app-category.utilities",
     "NSHighResolutionCapable": True,
@@ -60,6 +60,8 @@ install -m 755 "$project_dir/tahoe-time-wallpaper.zsh" "$runtime_dir/tahoe-time-
 # Refresh Finder/Dock icon caches for the reinstalled bundle.
 touch "$install_dir/Lakelight.app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Lakelight.app" >/dev/null 2>&1 || true
+# Restart the wake watcher (if installed) so it runs the new binary.
+launchctl kickstart -k "gui/$(id -u)/com.local.lakelight-wake" >/dev/null 2>&1 || true
 
 print -r -- "Installed: $install_dir/Lakelight.app"
 print -r -- "Runtime script synced: $runtime_dir/tahoe-time-wallpaper.zsh"
