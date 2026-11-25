@@ -789,6 +789,9 @@ private enum LakelightEntry {
                 exit(0)
             }
             NSApplication.shared.run()
+        } else if let flag = CommandLine.arguments.firstIndex(of: "--crossfade"),
+                  CommandLine.arguments.indices.contains(flag + 1) {
+            Crossfade.run(assetID: CommandLine.arguments[flag + 1])
         } else if CommandLine.arguments.contains("--watch-wake") {
             watchWake()
         } else {

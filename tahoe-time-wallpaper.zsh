@@ -504,7 +504,12 @@ with store.open("wb") as file:
     plistlib.dump(root, file, fmt=plistlib.FMT_BINARY, sort_keys=False)
 PY
 
-  killall WallpaperAgent 2>/dev/null || true
+  # Lakelight fades the new scene in over the old one and restarts WallpaperAgent underneath;
+  # without it (or if it fails before restarting the agent), switch directly.
+  if [[ "${LAKELIGHT_NO_CROSSFADE:-}" == 1 || ! -x "$LOCATION_HELPER" ]] \
+    || ! "$LOCATION_HELPER" --crossfade "$asset_id" >/dev/null 2>&1; then
+    killall WallpaperAgent 2>/dev/null || true
+  fi
 }
 
 main() {

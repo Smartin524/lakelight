@@ -38,7 +38,7 @@ metadata = {
     "CFBundleDisplayName": "Lakelight",
     "CFBundlePackageType": "APPL",
     "CFBundleShortVersionString": "2.0",
-    "CFBundleVersion": "12",
+    "CFBundleVersion": "13",
     "LSMinimumSystemVersion": "13.0",
     "LSApplicationCategoryType": "public.app-category.utilities",
     "NSHighResolutionCapable": True,
