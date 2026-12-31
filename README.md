@@ -4,8 +4,9 @@
 
 ## 工作方式
 
-- 一个 LaunchAgent（`com.local.tahoe-time-wallpaper`）每 10 分钟运行一次 `tahoe-time-wallpaper.zsh`。
-- 另一个 LaunchAgent（`com.local.lakelight-wake`）让 Lakelight 以无窗口模式（`--watch-wake`）常驻，约 8 MB 内存、平时不占 CPU。每次电脑从休眠唤醒后约 5 秒，它会立刻触发一次检查，不用等下一个 10 分钟。
+- 默认由外部调度器监听唤醒、时钟变化和切换时间。关闭最后一个窗口后应用退出，定位和过渡仅按需运行。
+- 运行脚本提供 `--status`（enabled 或 paused）、`--enable`、`--disable`、`--automatic`（遵守暂停）、`--apply`（手动应用）、`--schedule-only` 和 `--next-change`（Unix 时间戳）。开关保存在自己的状态目录，暂停时存在 `paused` 文件。
+- 开关和时间表变更分别发送 Darwin 通知 `local.lakelight.<uid>.automation` 和 `local.lakelight.<uid>.schedule`。监听方收到后重新查询。没有调度器时仍可手动应用。
 - 每天第一次运行时，脚本根据位置向 sunrise-sunset.org 获取日出日落时间，生成当天的时间表：
   - 清晨 = 日出
   - 白天 = 日出 + 2.5 小时
@@ -23,11 +24,11 @@
 需要 macOS 13 以上，以及带 `actool` 的 Xcode（用来编译图标）。
 
 ```bash
-./install-tahoe-time-wallpaper.zsh   # 安装后台定时任务
+./install-tahoe-time-wallpaper.zsh   # 安装运行脚本并清退旧定时和唤醒任务
 ./build-app.zsh                      # 编译 Lakelight.app 并安装到 ~/Applications
 ```
 
-`install-tahoe-time-wallpaper.zsh` 可以带参数：检查间隔（秒，默认 600），以及可选的纬度、经度。
+独立使用时可选 `./install-tahoe-time-wallpaper.zsh --standalone [秒数 [纬度 经度]]`，由 launchd 定时执行一次性检查，默认间隔 600 秒。使用外部调度器时无需启用此选项。
 
 改了脚本或 App 以后，重新运行 `./build-app.zsh` 即可，它会同时同步后台实际运行的那份脚本。
 
@@ -52,5 +53,5 @@ rm -rf ~/Applications/Lakelight.app
 ## 已知情况
 
 - 四段太浩湖视频由系统下载，存放在 `~/Library/Application Support/com.apple.wallpaper/aerials/videos/`。系统有时会把它们当作缓存清理掉，这时桌面会退回到 Golden Gate。在“系统设置 › 墙纸”里重新选一次太浩湖场景，或重新下载对应的 `.mov` 即可恢复。
-- 切换依赖定时检查，实际切换时间比计划最多晚一个检查间隔；电脑休眠期间不会切换，唤醒后几秒内会补上。
+- 休眠期间不会切换。唤醒后的检查时间取决于外部调度器或独立定时任务。
 - 本工具直接修改系统的壁纸配置文件（`com.apple.wallpaper/Store/Index.plist`），这不是公开接口，未来的 macOS 版本可能需要调整。

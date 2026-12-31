@@ -31,11 +31,45 @@ class RuntimeTests(unittest.TestCase):
              'LOCATION_HELPER=/nonexistent-lakelight-test-helper\n'
              'MANUAL_LATITUDE="" MANUAL_LONGITUDE=""\n' + body,
              "test", str(SCRIPT), *map(str, args)],
-            env={**os.environ, "TZ": "UTC", "XDG_STATE_HOME": str(self.directory / "unused-state")},
+            env={**os.environ, "LAKELIGHT_NO_NOTIFY": "1", "TZ": "UTC", "XDG_STATE_HOME": str(self.directory / "unused-state")},
             text=True, capture_output=True, check=True,
         )
         self.assertFalse((self.directory / "unused-state").exists(), "Loading functions must not create runtime state")
         return result.stdout.strip()
+
+    def test_automation_without_external_scheduler(self):
+        def run(mode):
+            return subprocess.run(
+                ["/bin/zsh", "-f", str(SCRIPT), mode], check=True, text=True,
+                capture_output=True, env={"HOME": str(self.directory), "LAKELIGHT_NO_NOTIFY": "1",
+                                          "XDG_STATE_HOME": str(self.directory)}).stdout.strip()
+
+        self.assertEqual(run("--status"), "enabled")
+        run("--disable")
+        self.assertEqual(run("--status"), "paused")
+        run("--automatic")
+        self.assertEqual([p.name for p in (self.directory / "wallpaper-rotator").iterdir()], ["paused"])
+        run("--enable")
+        self.assertEqual(run("--status"), "enabled")
+
+    def test_next_change(self):
+        schedule = self.directory / "schedule"
+        body = 'SCHEDULE_FILE="$2"; next_change "$3"'
+        midnight = 1704067200  # 2024-01-01 UTC
+        def check(offset, expected):
+            self.assertEqual(int(self.shell(body, schedule, midnight + offset)), midnight + expected)
+        check(0, 600)
+        data = ("SCHEDULE_DATE=2024-01-01\nSCHEDULE_SOURCE=sun\n"
+                "MORNING_START=06:00\nDAY_START=10:00\nEVENING_START=17:00\nNIGHT_START=20:00\n")
+        schedule.write_text(data)
+        check(0, 6 * 3600)
+        check(6 * 3600, 10 * 3600)
+        check(20 * 3600, 86400)
+        schedule.write_text(data.replace("sun", "fallback"))
+        check(0, 600)
+        check(6 * 3600 - 1, 6 * 3600)
+        schedule.write_text(data.replace("06:00", "bad"))
+        check(0, 600)
 
     def asset(self, root):
         store = self.directory / "Index.plist"

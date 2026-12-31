@@ -6,10 +6,7 @@ import SwiftUI
 
 private enum Paths {
     static let home = FileManager.default.homeDirectoryForCurrentUser
-    static let label = "com.local.tahoe-time-wallpaper"
-    static let domain = "gui/\(getuid())"
     static let runtime = home.appendingPathComponent("Library/Application Support/wallpaper-rotator/tahoe-time-wallpaper.zsh")
-    static let agent = home.appendingPathComponent("Library/LaunchAgents/\(label).plist")
     static let state = home.appendingPathComponent(".local/state/wallpaper-rotator")
     static let schedule = state.appendingPathComponent("tahoe-schedule.env")
     static let location = state.appendingPathComponent("location.env")
@@ -107,34 +104,19 @@ private enum Commands {
     }
 
     static func enabled() -> Bool {
-        run("/bin/launchctl", ["print", "\(Paths.domain)/\(Paths.label)"]).code == 0
+        run("/bin/zsh", ["-f", Paths.runtime.path, "--status"]).output == "enabled\n"
     }
 
     static func check(applyWallpaper: Bool = true) -> CommandResult {
         var environment = ProcessInfo.processInfo.environment
         // The UI has already attempted Core Location before this command.
         environment["LAKELIGHT_SKIP_LOCATION_REFRESH"] = "1"
-        let arguments = [Paths.runtime.path] + (applyWallpaper ? [] : ["--schedule-only"])
-        return run("/bin/zsh", arguments, environment: environment)
+        let mode = applyWallpaper ? "--apply" : "--schedule-only"
+        return run("/bin/zsh", ["-f", Paths.runtime.path, mode], environment: environment)
     }
 
     static func toggle(_ enabled: Bool) -> CommandResult {
-        let target = "\(Paths.domain)/\(Paths.label)"
-        if enabled {
-            let enable = run("/bin/launchctl", ["enable", target])
-            guard enable.code == 0 else { return enable }
-            if !self.enabled() {
-                let load = run("/bin/launchctl", ["bootstrap", Paths.domain, Paths.agent.path])
-                guard load.code == 0 else { return load }
-            }
-            return run("/bin/launchctl", ["kickstart", target])
-        }
-        let disable = run("/bin/launchctl", ["disable", target])
-        guard disable.code == 0 else { return disable }
-        if self.enabled() {
-            return run("/bin/launchctl", ["bootout", target])
-        }
-        return disable
+        run("/bin/zsh", ["-f", Paths.runtime.path, enabled ? "--enable" : "--disable"])
     }
 }
 
@@ -161,7 +143,6 @@ private final class WallpaperModel: ObservableObject {
     @Published var schedule = Schedule()
     @Published var savedLocation: [String: String] = [:]
     @Published var appliedAssets: Set<String> = []
-    @Published var interval = 600
     @Published var status: Status?
     @Published var heroImages: [String: NSImage] = [:]
 
@@ -239,10 +220,6 @@ private final class WallpaperModel: ObservableObject {
         enabled = await Task.detached { Commands.enabled() }.value
         schedule = Schedule(values: readEnv(Paths.schedule))
         savedLocation = readEnv(Paths.location)
-        if let data = try? Data(contentsOf: Paths.agent),
-           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] {
-            interval = plist["StartInterval"] as? Int ?? 600
-        }
         var assets: Set<String> = []
         if let data = try? Data(contentsOf: Paths.store),
            let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) {
@@ -594,7 +571,7 @@ private struct HeroCard: View {
             .padding(.vertical, 5)
             .background(.regularMaterial, in: Capsule())
             .padding(12)
-            .help("\(TimeZone.current.identifier)。后台每 \(model.interval / 60) 分钟检查一次，实际切换最多延后约 \(model.interval / 60) 分钟；休眠期间暂停。")
+            .help("\(TimeZone.current.identifier)。自动切换由外部调度器触发，休眠期间暂停。")
         }
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .onAppear { if let active { model.loadHeroImage(for: active.asset) } }
@@ -737,7 +714,12 @@ private struct LocationSheet: View {
     }
 }
 
+private final class WindowLifecycle: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
 struct WallpaperControlApp: App {
+    @NSApplicationDelegateAdaptor(WindowLifecycle.self) private var lifecycle
     @AppStorage("appearanceMode") private var appearanceMode = "system"
 
     // NSApp.appearance also covers sheets and menus, and can return to "system" cleanly.
@@ -771,7 +753,7 @@ struct WallpaperControlApp: App {
     }
 }
 
-// launchd uses the same signed app executable for Core Location without opening a window.
+// The runtime uses the same signed app executable for Core Location without opening a window.
 // First-time permission is requested only by the foreground app.
 @main
 private enum LakelightEntry {
@@ -793,26 +775,9 @@ private enum LakelightEntry {
                   CommandLine.arguments.indices.contains(flag + 1) {
             Crossfade.run(assetID: CommandLine.arguments[flag + 1])
         } else if CommandLine.arguments.contains("--watch-wake") {
-            watchWake()
+            exit(0) // Obsolete launch jobs must never open the settings window.
         } else {
             WallpaperControlApp.main()
         }
-    }
-
-    /// Kept alive by its own LaunchAgent: after each wake, kick the rotator job once so the
-    /// wallpaper catches up right away instead of waiting for the next interval.
-    /// kickstart (without -k) does nothing while the job is already running, and fails harmlessly
-    /// when the rotator is switched off, so runs never overlap and the off switch is respected.
-    @MainActor
-    private static func watchWake() {
-        _ = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
-        ) { _ in
-            // Let the clock, network and wallpaper agent settle after waking.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                _ = Commands.run("/bin/launchctl", ["kickstart", "\(Paths.domain)/\(Paths.label)"])
-            }
-        }
-        RunLoop.main.run()
     }
 }

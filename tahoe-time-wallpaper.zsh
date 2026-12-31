@@ -200,7 +200,9 @@ write_fallback_schedule() {
     echo "DAY_START=$FALLBACK_DAY"
     echo "EVENING_START=$FALLBACK_EVENING"
     echo "NIGHT_START=$FALLBACK_NIGHT"
-  } > "$SCHEDULE_FILE"
+  } > "$SCHEDULE_FILE.$$"
+  mv -f "$SCHEDULE_FILE.$$" "$SCHEDULE_FILE"
+  publish_change schedule
 }
 
 # Parses the schedule file as data instead of sourcing it.
@@ -214,6 +216,27 @@ read_schedule() {
         typeset -g "$key=$value" ;;
     esac
   done < "$SCHEDULE_FILE"
+}
+
+# Print only a Unix timestamp. The caller owns the timer, not the schedule.
+next_change() {
+  zmodload zsh/datetime
+  local now=${1:-$EPOCHSECONDS} today tomorrow next epoch value
+  strftime -s today '%Y-%m-%d' "$now"
+  # Use local noon to find tomorrow across daylight saving transitions.
+  strftime -s tomorrow '%Y-%m-%d' $(( $(strftime -r '%Y-%m-%d %H:%M' "$today 12:00") + 86400 ))
+  next=$(strftime -r '%Y-%m-%d %H:%M' "$tomorrow 00:00")
+  read_schedule
+  local -a times=("$MORNING_START" "$DAY_START" "$EVENING_START" "$NIGHT_START")
+  if [[ "$SCHEDULE_DATE" == "$today" ]] && valid_schedule "${times[@]}"; then
+    for value in "${times[@]}"; do
+      epoch=$(strftime -r '%Y-%m-%d %H:%M' "$today $value") || continue
+      if (( epoch > now && epoch < next )); then next=$epoch; fi
+    done
+    if [[ "$SCHEDULE_SOURCE" == sun ]]; then print -r -- "$next"; return; fi
+  fi
+  # Recheck missing or fallback sun times within ten minutes.
+  print -r -- "$(( next < now + 600 ? next : now + 600 ))"
 }
 
 refresh_schedule_if_needed() {
@@ -314,7 +337,9 @@ refresh_schedule_if_needed() {
     echo "DAY_START=$day"
     echo "EVENING_START=$evening"
     echo "NIGHT_START=$night"
-  } > "$SCHEDULE_FILE"
+  } > "$SCHEDULE_FILE.$$"
+  mv -f "$SCHEDULE_FILE.$$" "$SCHEDULE_FILE"
+  publish_change schedule
   read_schedule
   log "schedule refreshed from $location_source ($lat,$lon)"
 }
@@ -535,6 +560,7 @@ main() {
     exit 0
   fi
 
+  if [[ "${1:-}" == --automatic && -e "$STATE_DIR/paused" ]]; then return 0; fi
   set_aerial_asset "$asset_id"
 
   write_state "$period" "$asset_id"
@@ -543,9 +569,31 @@ main() {
   log "schedule: morning=$MORNING_START day=$DAY_START evening=$EVENING_START night=$NIGHT_START source=$SCHEDULE_SOURCE"
 }
 
-# Tests source the real functions without touching the wallpaper store or launchd.
+# Notifications carry no commands. Observers re-read the current state.
+publish_change() {
+  [[ "${LAKELIGHT_NO_NOTIFY:-0}" != 1 ]] || return 0
+  /usr/bin/notifyutil -p "local.lakelight.$UID.$1" || true
+}
+
+set_automation() {
+  mkdir -p "$STATE_DIR"
+  if [[ "$1" == --enable ]]; then
+    rm -f "$STATE_DIR/paused"
+  else
+    : > "$STATE_DIR/paused"
+  fi
+  publish_change automation
+}
+
 case "${1:-}" in
   --functions-only) ;;
-  ""|--schedule-only) main "$@" ;;
-  *) print -u2 -- "Usage: ${0:t} [--schedule-only]"; exit 2 ;;
+  --enable|--disable) set_automation "$1" ;;
+  --status) if [[ -e "$STATE_DIR/paused" ]]; then print paused; else print enabled; fi ;;
+  --automatic)
+    [[ ! -e "$STATE_DIR/paused" ]] || exit 0
+    main --automatic ;;
+  --next-change) next_change ;;
+  --apply|"") main ;;
+  --schedule-only) main "$@" ;;
+  *) print -u2 -- "Usage: ${0:t} [--status|--enable|--disable|--automatic|--apply|--schedule-only|--next-change]"; exit 2 ;;
 esac

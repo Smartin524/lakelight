@@ -6,9 +6,9 @@ project_dir="${0:A:h}"
 build_dir="$(mktemp -d)"
 trap 'rm -rf "$build_dir"' EXIT
 app="$build_dir/Lakelight.app"
-install_dir="$HOME/Applications"
+install_dir="${DESTDIR:-$HOME}/Applications"
 actool="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}/usr/bin/actool"
-runtime_dir="$HOME/Library/Application Support/wallpaper-rotator"
+runtime_dir="${DESTDIR:-$HOME}/Library/Application Support/wallpaper-rotator"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 
@@ -59,9 +59,6 @@ ditto "$app" "$install_dir/Lakelight.app"
 install -m 755 "$project_dir/tahoe-time-wallpaper.zsh" "$runtime_dir/tahoe-time-wallpaper.zsh"
 # Refresh Finder/Dock icon caches for the reinstalled bundle.
 touch "$install_dir/Lakelight.app"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Lakelight.app" >/dev/null 2>&1 || true
-# Restart the wake watcher (if installed) so it runs the new binary.
-launchctl kickstart -k "gui/$(id -u)/com.local.lakelight-wake" >/dev/null 2>&1 || true
-
+[[ -n "${DESTDIR:-}" ]] || /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$install_dir/Lakelight.app" >/dev/null 2>&1 || true
 print -r -- "Installed: $install_dir/Lakelight.app"
 print -r -- "Runtime script synced: $runtime_dir/tahoe-time-wallpaper.zsh"
